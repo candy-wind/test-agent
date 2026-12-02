@@ -176,7 +176,6 @@ $env:DB_PASSWORD = "你的密码"
 | `OUTBOUND_ALLOW_PRIVATE_HOSTS` | 本地 Ollama/vLLM 需设为 `true`，默认拒绝所有内网地址 |
 | `OUTBOUND_ALLOWED_HOSTS` | 出站域名白名单，逗号分隔，支持 `*.example.com` |
 | `KB_STORAGE_DIR` | 知识库上传文件目录（`./data/kb`） |
-| `KB_VECTORIZATION_ENABLED` | 是否启用知识库向量化（默认 `false`） |
 | `APIZERO_API_KEY` | 极数本源票房接口的 API Key（匿名额度用尽后必须配置） |
 | `LOG_DIR` | 日志根目录（`/mnt/logs`） |
 | `LOG_SERVICE_NAME` | 日志子目录，默认取服务名（`test-agent`） |
@@ -187,9 +186,8 @@ $env:DB_PASSWORD = "你的密码"
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `vectorization-enabled` | false | 关闭时上传只做解析/切分，检索走关键词匹配 |
-| `embedding-dimension` | 1024 | 启用向量化时必须与 `kb_embedding` 的 `vector(1024)` 一致 |
-| `embedding-batch-size` | 16 | 向量化批大小 |
+| `embedding-dimension` | 1024 | 必须与 `kb_embedding` 的 `vector(1024)` 一致 |
+| `embedding-batch-size` | 16 | 向量化批大小，无需手工配置 |
 | `default-top-k` / `max-top-k` | 5 / 20 | 检索返回条数 |
 | `max-context-chars` | 8000 | 拼入提示词的检索内容上限 |
 | `max-history-messages` | 12 | RAG 问答携带的历史消息数 |
@@ -326,17 +324,16 @@ docker compose down -v
 docker compose up -d
 ```
 
-### 知识库上传/检索提示“未配置 EMBEDDING 模型”
+### 知识库检索是关键词还是向量
 
-默认 `platform.knowledge.vectorization-enabled=false`，知识库使用关键词检索，上传文档不需要 embedding 模型，也不会调用向量化接口。
+向量化自动生效，没有开关：只要在 **模型配置** 里把 `EMBEDDING` 路由指向一个启用的向量化模型，上传文档时就会自动写向量、检索按余弦相似度排序；没有配置该路由时自动降级为关键词检索，上传仍可正常使用。
 
-如果需要语义检索，再按以下步骤启用：
+切换步骤：
 
 1. 在 **模型配置** 添加供应商（OpenAI 兼容接口，含 `baseUrl` 与 `apiKey`）
 2. 添加模型，能力勾选 `EMBEDDING`，并确保输出 1024 维
-3. 在“用途路由”中把 `EMBEDDING` 指向该模型
-4. 设置 `KB_VECTORIZATION_ENABLED=true` 后重启应用
-5. 对已有文档执行“重建”，写入向量
+3. 在“用途路由”中把 `EMBEDDING` 指向该模型（无需重启）
+4. 对开关打开前上传的文档逐个执行“重建”，补齐向量；未重建的文档在向量检索无命中时会自动回退关键词
 
 ### 向量维度不一致
 

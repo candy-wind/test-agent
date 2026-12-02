@@ -43,6 +43,33 @@ public class EmbeddingClient {
     @Value("${platform.knowledge.embedding-batch-size:16}")
     private int batchSize;
 
+    /** 路由是否存在会随「模型配置」页面变化，缓存几秒避免每次检索都查库。 */
+    private static final long AVAILABILITY_TTL_MS = 5_000L;
+    private volatile boolean available;
+    private volatile long availabilityCheckedAt;
+
+    /**
+     * 是否具备向量化条件：工作空间已把 EMBEDDING 路由指向一个启用的模型。
+     * 有则自动向量化，没有则自动降级为关键词检索，不需要任何环境变量开关。
+     */
+    public boolean isAvailable() {
+        long now = System.currentTimeMillis();
+        // 只缓存「可用」的结果：一旦在模型配置里补好路由，下一次调用立即生效
+        if (available && now - availabilityCheckedAt < AVAILABILITY_TTL_MS) {
+            return true;
+        }
+        boolean value;
+        try {
+            value = modelConfigService.resolveEndpoint("EMBEDDING") != null;
+        } catch (Exception e) {
+            log.debug("[kb] 检查 EMBEDDING 路由失败", e);
+            value = false;
+        }
+        available = value;
+        availabilityCheckedAt = now;
+        return value;
+    }
+
     public float[] embedOne(String text) {
         List<float[]> vectors = embed(List.of(text));
         return vectors.get(0);

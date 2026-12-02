@@ -65,9 +65,6 @@ public class KnowledgeBaseService {
     @Value("${platform.knowledge.max-context-chars:8000}")
     private int maxContextChars;
 
-    @Value("${platform.knowledge.vectorization-enabled:false}")
-    private boolean vectorizationEnabled;
-
     /** 英文/数字关键词，如 mysql、spring、java8（不含 LIKE 通配符 _ %） */
     private static final Pattern ASCII_TERM = Pattern.compile("\\p{Alnum}{2,}");
     /** 连续汉字短语 */
@@ -142,7 +139,8 @@ public class KnowledgeBaseService {
     }
 
     /**
-     * 上传并同步完成解析、切分；启用向量化时再写入向量。失败时文档保留为 FAILED，并记录原因。
+     * 上传并同步完成解析、切分，并在配置了 EMBEDDING 路由时自动写入向量。
+     * 解析/切分失败时文档保留为 FAILED；向量化失败只降级为关键词检索，文档仍可用。
      */
     public DocumentView upload(Long kbId, MultipartFile file) {
         KbKnowledgeBase kb = requireKb(kbId);
@@ -192,21 +190,10 @@ public class KnowledgeBaseService {
             }
             chunks = chunkRepository.saveAll(chunks);
 
-            if (vectorizationEnabled) {
-                long start = System.currentTimeMillis();
-                List<float[]> vectors = embeddingClient.embed(
-                        chunks.stream().map(KbChunk::getContent).toList());
-                for (int i = 0; i < chunks.size(); i++) {
-                    vectorStore.upsert(chunks.get(i).getId(), vectors.get(i));
-                }
-                log.info("[kb] 文档向量化完成: kb={} doc={} chunks={} cost={}ms",
-                        kb.getId(), document.getId(), chunks.size(), System.currentTimeMillis() - start);
-            } else {
-                log.info("[kb] 已跳过向量化（关键词检索模式）: kb={} doc={} chunks={}",
-                        kb.getId(), document.getId(), chunks.size());
-            }
             document.setStatus(KbDocument.STATUS_READY);
             document.setErrorMsg(null);
+            // 配好 EMBEDDING 路由就自动写入向量；失败只降级检索方式，不影响文档可用
+            embedChunks(kb.getId(), document, chunks);
         } catch (Exception e) {
             document.setStatus(KbDocument.STATUS_FAILED);
             document.setErrorMsg(truncate(messageOf(e), 1000));
@@ -250,11 +237,9 @@ public class KnowledgeBaseService {
         if (chunks.isEmpty()) {
             throw new IllegalArgumentException("该文档没有可重建的分块，请删除后重新上传");
         }
-        if (!vectorizationEnabled) {
-            document.setStatus(KbDocument.STATUS_READY);
-            document.setErrorMsg(null);
-            log.info("[kb] 向量化已关闭，重建仅校验分块: doc={} chunks={}", documentId, chunks.size());
-            return toView(documentRepository.save(document));
+        if (!embeddingClient.isAvailable()) {
+            throw new IllegalArgumentException(
+                    "未配置 EMBEDDING 路由，无法重建向量。请先在「模型配置」把 EMBEDDING 路由指向一个 1024 维的向量化模型");
         }
         try {
             vectorStore.deleteByDocument(documentId);
@@ -280,14 +265,24 @@ public class KnowledgeBaseService {
             throw new IllegalArgumentException("检索内容不能为空");
         }
         int limit = topK == null ? defaultTopK : Math.max(1, Math.min(topK, maxTopK));
-        if (!vectorizationEnabled) {
-            return keywordSearch(kbId, query.trim(), limit);
+        String trimmed = query.trim();
+        if (embeddingClient.isAvailable()) {
+            try {
+                float[] queryVector = embeddingClient.embedOne(trimmed);
+                List<SearchResult> hits = vectorStore.search(kbId, queryVector, limit).stream()
+                        .map(c -> new SearchResult(c.chunkId(), c.documentId(), c.documentName(),
+                                c.seq(), c.content(), round(c.score())))
+                        .toList();
+                if (!hits.isEmpty()) {
+                    return hits;
+                }
+                // 多见于启用向量化之前上传、还没「重建」过的旧文档，用关键词兜底
+                log.info("[kb] 向量检索无命中，回退关键词: kb={} query={}", kbId, trimmed);
+            } catch (Exception e) {
+                log.warn("[kb] 向量检索失败，回退关键词: kb={} query={}", kbId, trimmed, e);
+            }
         }
-        float[] queryVector = embeddingClient.embedOne(query.trim());
-        return vectorStore.search(kbId, queryVector, limit).stream()
-                .map(c -> new SearchResult(c.chunkId(), c.documentId(), c.documentName(),
-                        c.seq(), c.content(), round(c.score())))
-                .toList();
+        return keywordSearch(kbId, trimmed, limit);
     }
 
     private List<SearchResult> keywordSearch(Long kbId, String query, int limit) {
@@ -345,7 +340,7 @@ public class KnowledgeBaseService {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < results.size(); i++) {
             SearchResult r = results.get(i);
-            String match = vectorizationEnabled ? "相似度 " + r.score() : "关键词命中";
+            String match = r.score() != null && r.score() > 0 ? "相似度 " + r.score() : "关键词命中";
             String block = "\n[资料" + (i + 1) + "] 文档：" + r.documentName()
                     + "（片段 #" + r.seq() + "，" + match + "）\n"
                     + r.content() + "\n";
@@ -389,10 +384,36 @@ public class KnowledgeBaseService {
         return Math.max(0, Math.min(overlap, chunkSize / 2));
     }
 
-    private String embeddingRouteText() {
-        if (!vectorizationEnabled) {
-            return null;
+    /**
+     * 为分块写入向量。没有 EMBEDDING 路由时只建立关键词索引；
+     * 调用失败也只把检索降级为关键词，不把已切分好的文档标成失败。
+     */
+    private boolean embedChunks(Long kbId, KbDocument document, List<KbChunk> chunks) {
+        if (!embeddingClient.isAvailable()) {
+            log.info("[kb] 未配置 EMBEDDING 路由，仅建立关键词索引: kb={} doc={} chunks={}",
+                    kbId, document.getId(), chunks.size());
+            return false;
         }
+        long start = System.currentTimeMillis();
+        try {
+            List<float[]> vectors = embeddingClient.embed(
+                    chunks.stream().map(KbChunk::getContent).toList());
+            for (int i = 0; i < chunks.size(); i++) {
+                vectorStore.upsert(chunks.get(i).getId(), vectors.get(i));
+            }
+            log.info("[kb] 文档向量化完成: kb={} doc={} chunks={} cost={}ms",
+                    kbId, document.getId(), chunks.size(), System.currentTimeMillis() - start);
+            return true;
+        } catch (Exception e) {
+            log.warn("[kb] 向量化失败，已降级为关键词检索: kb={} doc={} chunks={}",
+                    kbId, document.getId(), chunks.size(), e);
+            document.setErrorMsg(truncate("向量化失败：" + messageOf(e)
+                    + "（分块已保留，检索时自动降级为关键词）", 1000));
+            return false;
+        }
+    }
+
+    private String embeddingRouteText() {
         try {
             ModelEndpoint endpoint = modelConfigService.resolveEndpoint("EMBEDDING");
             return endpoint == null ? null : endpoint.providerName() + " / " + endpoint.modelKey();
@@ -410,7 +431,7 @@ public class KnowledgeBaseService {
                 kb.getChunkOverlap(),
                 documentRepository.countByKbId(kb.getId()),
                 chunkRepository.countByKbId(kb.getId()),
-                vectorizationEnabled,
+                embeddingClient.isAvailable(),
                 embeddingRoute,
                 kb.getCreatedAt());
     }

@@ -210,7 +210,7 @@
     <div class="page-head">
         <div>
             <h1>知识库</h1>
-            <p>上传文档后自动解析、切分并入库。默认使用关键词检索，对话时先检索相关片段再回答，并给出引用来源；配置并开启向量化后可切换为语义检索。</p>
+            <p>上传文档后自动解析、切分并入库。配好 EMBEDDING 路由即自动向量化、按语义检索，未配置时自动使用关键词检索；对话时先检索相关片段再回答，并给出引用来源。</p>
         </div>
         <button class="btn primary" id="btnNewKb">+ 新建知识库</button>
     </div>
@@ -228,7 +228,7 @@
             <div class="empty-main" id="emptyMain">
                 <div class="big">📚</div>
                 <h3>还没有选择知识库</h3>
-                <p>从左侧选择一个知识库，或者点击「新建知识库」开始。当前默认使用关键词检索；如需语义检索，可在模型配置中接入 1024 维 embedding 模型并开启向量化。</p>
+                <p>从左侧选择一个知识库，或者点击「新建知识库」开始。在模型配置中接入 1024 维 embedding 模型并把 EMBEDDING 路由指向它，上传和检索会自动走向量；未配置时自动使用关键词检索。</p>
             </div>
 
             <div id="kbMain" style="display:none;">
@@ -472,22 +472,17 @@ async function selectKb(id, resetChat) {
     document.getElementById('kbDesc').style.display = kb.description ? 'block' : 'none';
     document.getElementById('kbStats').textContent = kb.documentCount + ' 个文档 · ' + kb.chunkCount + ' 个分块';
     const embedding = document.getElementById('kbEmbedding');
-    if (kb.vectorEnabled === false) {
-        embedding.textContent = '检索：关键词模式';
-        embedding.className = 'pill ok';
-        embedding.title = '当前未启用向量化，上传与检索不依赖 embedding';
-        embedding.onclick = null;
-        embedding.style.cursor = 'default';
-    } else if (kb.embeddingRoute) {
+    if (kb.vectorEnabled && kb.embeddingRoute) {
         embedding.textContent = 'EMBEDDING：' + kb.embeddingRoute;
         embedding.className = 'pill ok';
         embedding.onclick = null;
         embedding.style.cursor = 'default';
+        embedding.title = '上传时自动向量化，检索按余弦相似度排序';
     } else {
-        embedding.textContent = '未配置 EMBEDDING 路由';
+        embedding.textContent = '检索：关键词模式';
         embedding.className = 'pill warn';
         embedding.style.cursor = 'pointer';
-        embedding.title = '点击前往模型配置';
+        embedding.title = '未配置 EMBEDDING 路由，点击前往模型配置以启用向量检索';
         embedding.onclick = () => {
             if (window.parent && typeof window.parent.switchTo === 'function') {
                 window.parent.switchTo('platform');
@@ -682,7 +677,6 @@ document.getElementById('searchForm').addEventListener('submit', async (event) =
     const btn = document.getElementById('searchBtn');
     const box = document.getElementById('searchResults');
     const activeKb = state.list.find((k) => k.id === state.activeId);
-    const vectorMode = !activeKb || activeKb.vectorEnabled !== false;
     btn.disabled = true; btn.textContent = '检索中…';
     box.innerHTML = '<div class="muted" style="font-size:12px;">正在检索…</div>';
     try {
@@ -696,7 +690,7 @@ document.getElementById('searchForm').addEventListener('submit', async (event) =
             box.innerHTML = results.map((r, i) => '<div class="result-card">' +
                 '<div class="result-head"><span class="result-doc">[' + (i + 1) + '] ' + esc(r.documentName) + '</span>' +
                 '<span class="result-seq">片段 #' + r.seq + '</span>' +
-                '<span class="score">' + (vectorMode ? '相似度 ' + r.score : '关键词命中') + '</span></div>' +
+                '<span class="score">' + (r.score > 0 ? '相似度 ' + r.score : '关键词命中') + '</span></div>' +
                 '<div class="result-content">' + esc(r.content) + '</div>' +
             '</div>').join('');
         }
@@ -748,10 +742,9 @@ function renderCitations(container, citations) {
         return;
     }
     const activeKb = state.list.find((k) => k.id === state.activeId);
-    const vectorMode = !activeKb || activeKb.vectorEnabled !== false;
     container.innerHTML = citations.map((c, i) => '<div class="citation">' +
         '<div class="c-head"><b>[' + (i + 1) + '] ' + esc(c.documentName) + '</b>' +
-        '<span>片段 #' + c.seq + '</span><span class="s">' + (vectorMode ? c.score : '关键词命中') + '</span></div>' +
+        '<span>片段 #' + c.seq + '</span><span class="s">' + (c.score > 0 ? '相似度 ' + c.score : '关键词命中') + '</span></div>' +
         '<div class="c-body">' + esc((c.content || '').slice(0, 160)) + (c.content && c.content.length > 160 ? '…' : '') + '</div>' +
         (c.content && c.content.length > 160 ? '<details><summary>展开全文</summary><div class="c-body" style="max-height:none;margin-top:6px;">' + esc(c.content) + '</div></details>' : '') +
     '</div>').join('');

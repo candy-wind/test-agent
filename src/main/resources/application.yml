@@ -97,8 +97,7 @@ platform:
     allowed-hosts: ${OUTBOUND_ALLOWED_HOSTS:}
     allow-private-hosts: ${OUTBOUND_ALLOW_PRIVATE_HOSTS:false}
   knowledge:
-    # 是否启用向量化。false 时上传只做解析/切分，检索使用关键词匹配，不依赖 embedding 模型
-    vectorization-enabled: ${KB_VECTORIZATION_ENABLED:false}
+    # 配好 EMBEDDING 路由即自动向量化；未配置时自动降级为关键词检索，不需要开关
     # 与 kb_embedding.embedding 的 vector(1024) 保持一致；换模型维度时需要修改迁移脚本
     embedding-dimension: 1024
     embedding-batch-size: 16
