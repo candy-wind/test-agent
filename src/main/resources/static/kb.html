@@ -472,7 +472,7 @@ async function selectKb(id, resetChat) {
     document.getElementById('kbDesc').style.display = kb.description ? 'block' : 'none';
     document.getElementById('kbStats').textContent = kb.documentCount + ' 个文档 · ' + kb.chunkCount + ' 个分块';
     const embedding = document.getElementById('kbEmbedding');
-    if (kb.vectorEnabled && kb.embeddingRoute) {
+    if (kb.vectorReady && kb.embeddingRoute) {
         embedding.textContent = 'EMBEDDING：' + kb.embeddingRoute;
         embedding.className = 'pill ok';
         embedding.onclick = null;
@@ -523,7 +523,7 @@ function renderDocs() {
         return;
     }
     const activeKb = state.list.find((k) => k.id === state.activeId);
-    const vectorMode = !activeKb || activeKb.vectorEnabled !== false;
+    const vectorMode = !activeKb || activeKb.vectorReady !== false;
     const reindexLabel = vectorMode ? '重建' : '重新处理';
     const rows = state.docs.map((doc) => {
         const canPreview = doc.status === 'READY';
@@ -578,7 +578,7 @@ document.getElementById('docList').addEventListener('click', async (event) => {
     if (act === 'reindex') {
         btn.disabled = true;
         const activeKb = state.list.find((k) => k.id === state.activeId);
-        const vectorMode = !activeKb || activeKb.vectorEnabled !== false;
+        const vectorMode = !activeKb || activeKb.vectorReady !== false;
         const actionName = vectorMode ? '重建' : '处理';
         try {
             const doc = await api('/' + kbId + '/documents/' + docId + '/reindex', { method: 'POST' });
